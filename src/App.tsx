@@ -52,6 +52,85 @@ function getNextSchedule(schedules: string[]): { time: string; label: string } {
   return { time: "--:--", label: "Belum ada jadwal" };
 }
 
+type ChartRange = "day" | "week";
+type ActivityPoint = {
+  key: string;
+  label: string;
+  detail: string;
+  count: number;
+  manual: number;
+  scheduled: number;
+  x: number;
+  y: number;
+};
+
+function dateKey(date: Date): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+
+function eventDate(event: FeedEvent): Date | null {
+  const [day, month, year] = event.date.split("/").map(Number);
+  const [hour, minute] = event.time.split(":").map(Number);
+  if (![day, month, year, hour, minute].every(Number.isFinite) || year < 2000 || hour < 0 || hour > 23 || minute < 0 || minute > 59) return null;
+  const parsed = new Date(year, month - 1, day, hour, minute);
+  return parsed.getFullYear() === year && parsed.getMonth() === month - 1 && parsed.getDate() === day
+    ? parsed
+    : null;
+}
+
+function buildActivityPoints(events: FeedEvent[], range: ChartRange): ActivityPoint[] {
+  const now = new Date();
+  const datedEvents = events.flatMap((event) => {
+    const date = eventDate(event);
+    return date ? [{ event, date }] : [];
+  });
+
+  const buckets = range === "day"
+    ? Array.from({ length: 24 }, (_, hour) => {
+      const date = new Date(now.getFullYear(), now.getMonth(), now.getDate(), hour);
+      const key = `${dateKey(date)}-${String(hour).padStart(2, "0")}`;
+      const matching = datedEvents.filter(({ date: eventTime }) => dateKey(eventTime) === dateKey(date) && eventTime.getHours() === hour);
+      return {
+        key,
+        label: String(hour).padStart(2, "0"),
+        detail: date.toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" }),
+        count: matching.length,
+        manual: matching.filter(({ event }) => event.source === "Manual").length,
+        scheduled: matching.filter(({ event }) => event.source === "Jadwal").length,
+      };
+    })
+    : Array.from({ length: 7 }, (_, index) => {
+      const date = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6 + index);
+      const key = dateKey(date);
+      const matching = datedEvents.filter(({ date: eventTime }) => dateKey(eventTime) === key);
+      return {
+        key,
+        label: date.toLocaleDateString("id-ID", { weekday: "short" }),
+        detail: date.toLocaleDateString("id-ID", { weekday: "long", day: "numeric", month: "long" }),
+        count: matching.length,
+        manual: matching.filter(({ event }) => event.source === "Manual").length,
+        scheduled: matching.filter(({ event }) => event.source === "Jadwal").length,
+      };
+    });
+
+  const maxValue = Math.max(0, ...buckets.map((bucket) => bucket.count));
+  const yMax = Math.max(4, Math.ceil(maxValue / 2) * 2);
+  return buckets.map((bucket, index) => ({
+    ...bucket,
+    x: (index / Math.max(1, buckets.length - 1)) * 400,
+    y: 108 - (bucket.count / yMax) * 90,
+  }));
+}
+
+function smoothPath(points: ActivityPoint[]): string {
+  if (!points.length) return "";
+  return points.slice(1).reduce((path, point, index) => {
+    const previous = points[index];
+    const middleX = (previous.x + point.x) / 2;
+    return `${path} C ${middleX} ${previous.y}, ${middleX} ${point.y}, ${point.x} ${point.y}`;
+  }, `M ${points[0].x} ${points[0].y}`);
+}
+
 function App() {
   const [snapshot, setSnapshot] = useState<FeederSnapshot>(() => feeder.getSnapshot());
   const [activeSection, setActiveSection] = useState("overview");
@@ -59,9 +138,21 @@ function App() {
   const [toast, setToast] = useState("");
   const [activitySearch, setActivitySearch] = useState("");
   const [manualPressed, setManualPressed] = useState(false);
+  const [chartRange, setChartRange] = useState<ChartRange>("week");
+  const [activeChartPoint, setActiveChartPoint] = useState<number | null>(null);
   const nextMeal = useMemo(() => getNextSchedule(snapshot.schedules), [snapshot.schedules]);
   const levelAvailable = snapshot.connected && snapshot.sensorOk;
   const levelIsLow = levelAvailable && snapshot.level <= 20;
+  const chartPoints = useMemo(() => buildActivityPoints(snapshot.events, chartRange), [snapshot.events, chartRange]);
+  const chartLine = useMemo(() => smoothPath(chartPoints), [chartPoints]);
+  const chartFill = chartLine && chartPoints.length
+    ? `${chartLine} L ${chartPoints[chartPoints.length - 1].x} 112 L ${chartPoints[0].x} 112 Z`
+    : "";
+  const chartTotal = chartRange === "day"
+    ? snapshot.mealsToday
+    : chartPoints.reduce((total, point) => total + point.count, 0);
+  const chartYMax = Math.max(4, Math.ceil(Math.max(0, ...chartPoints.map((point) => point.count)) / 2) * 2);
+  const selectedChartPoint = activeChartPoint === null ? null : chartPoints[activeChartPoint] ?? null;
 
   useEffect(() => feeder.subscribe((next) => setSnapshot({ ...next })), []);
   useEffect(() => setDraftSchedules(snapshot.schedules), [snapshot.schedules]);
@@ -191,20 +282,36 @@ function App() {
             </article>
 
             <article className="card chart-card">
-              <div className="card-heading"><div><p className="card-kicker">VISUALISASI</p><h2>Aktivitas pemberian</h2></div><span className="chart-period">Ilustrasi</span></div>
-              <div className="chart-summary"><strong>{snapshot.connected ? snapshot.mealsToday : "—"} <small>{snapshot.connected ? "kali" : ""}</small></strong><span className="summary-caption">pemberian hari ini</span><span className="chart-demo-label">Ilustrasi</span></div>
-              <div className="chart-area" role="img" aria-label="Ilustrasi tren aktivitas pemberian pakan">
-                <div className="chart-grid-lines"><i /><i /><i /></div>
-                <div className="chart-y-labels"><span>4</span><span>2</span><span>0</span></div>
-                <svg viewBox="0 0 400 120" preserveAspectRatio="none" className="activity-chart">
-                  <defs><linearGradient id="chartFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#f4774c" stopOpacity=".24" /><stop offset="100%" stopColor="#f4774c" stopOpacity="0" /></linearGradient></defs>
-                  <path className="chart-fill" d="M0 85 C28 77 36 65 66 69 S105 78 132 53 S166 62 198 55 S235 29 264 39 S302 57 330 34 S365 38 400 18 L400 120 L0 120Z" />
-                  <path className="chart-stroke" d="M0 85 C28 77 36 65 66 69 S105 78 132 53 S166 62 198 55 S235 29 264 39 S302 57 330 34 S365 38 400 18" />
-                  <circle cx="400" cy="18" r="4" className="chart-point" />
-                </svg>
+              <div className="card-heading chart-heading"><div><p className="card-kicker">VISUALISASI LIVE</p><h2>Aktivitas pemberian</h2></div>
+                <div className="chart-controls">
+                  <span className={`chart-live-status ${snapshot.connected ? "is-live" : ""}`}><i />{snapshot.connected ? "LIVE" : "OFFLINE"}</span>
+                  <div className="chart-range-switch" role="group" aria-label="Rentang grafik aktivitas">
+                    <button className={chartRange === "day" ? "selected" : ""} aria-pressed={chartRange === "day"} onClick={() => { setChartRange("day"); setActiveChartPoint(null); }}>Hari ini</button>
+                    <button className={chartRange === "week" ? "selected" : ""} aria-pressed={chartRange === "week"} onClick={() => { setChartRange("week"); setActiveChartPoint(null); }}>7 hari</button>
+                  </div>
+                </div>
               </div>
-              <div className="chart-x-labels"><span>Sen</span><span>Sel</span><span>Rab</span><span>Kam</span><span>Jum</span><span>Sab</span><span>Min</span></div>
-              <p className="chart-footnote"><span className="legend-dot" /> Grafik ilustrasi · riwayat perangkat ada di Aktivitas terbaru</p>
+              <div className="chart-summary"><strong>{snapshot.connected ? chartTotal : "—"} <small>{snapshot.connected ? "kali" : ""}</small></strong><span className="summary-caption">{chartRange === "day" ? "pemberian hari ini" : "aktivitas tercatat · 7 hari"}<small>{snapshot.connected ? "diperbarui tiap 2 detik" : "menunggu ESP32"}</small></span></div>
+              <div className="chart-area" onMouseLeave={() => setActiveChartPoint(null)}>
+                <div className="chart-grid-lines"><i /><i /><i /></div>
+                <div className="chart-y-labels"><span>{chartYMax}</span><span>{Math.ceil(chartYMax / 2)}</span><span>0</span></div>
+                <svg viewBox="0 0 400 120" preserveAspectRatio="none" className="activity-chart" role="group" aria-label={`${chartRange === "day" ? "Grafik aktivitas hari ini" : "Grafik aktivitas tujuh hari terakhir"}; data dari riwayat pemberian ESP32`}>
+                  <defs><linearGradient id="chartFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#f4774c" stopOpacity=".24" /><stop offset="100%" stopColor="#f4774c" stopOpacity="0" /></linearGradient></defs>
+                  {chartFill && <path className="chart-fill" d={chartFill} />}
+                  {chartLine && <path className="chart-stroke" d={chartLine} />}
+                  {chartPoints.map((point, index) => <g key={point.key} className={`chart-data-point ${activeChartPoint === index ? "is-active" : ""}`} onPointerEnter={() => setActiveChartPoint(index)} onFocus={() => setActiveChartPoint(index)} onBlur={() => setActiveChartPoint(null)} onClick={() => setActiveChartPoint(index)} role="button" tabIndex={0} aria-label={`${point.detail}: ${point.count} pemberian, ${point.manual} manual dan ${point.scheduled} terjadwal`}>
+                    <circle cx={point.x} cy={point.y} r="9" className="chart-point-hit" />
+                    <circle cx={point.x} cy={point.y} r="3.5" className="chart-point" />
+                  </g>)}
+                </svg>
+                {selectedChartPoint && <div className="chart-tooltip" style={{ left: `${Math.min(90, Math.max(10, selectedChartPoint.x / 4))}%`, top: `${Math.max(22, selectedChartPoint.y / 1.2)}%` }}>
+                  <strong>{selectedChartPoint.detail}</strong><span>{selectedChartPoint.count} kali pemberian</span><small>{selectedChartPoint.manual} manual · {selectedChartPoint.scheduled} terjadwal</small>
+                </div>}
+              </div>
+              <div className="chart-x-labels">{chartRange === "day"
+                ? [0, 4, 8, 12, 16, 20, 23].map((hour) => <span key={hour}>{String(hour).padStart(2, "0")}</span>)
+                : chartPoints.map((point) => <span key={point.key}>{point.label}</span>)}</div>
+              <p className="chart-footnote"><span className={`legend-dot ${snapshot.connected ? "live-dot" : ""}`} />{snapshot.connected ? "Data ESP32 diperbarui otomatis · grafik memakai maksimal 20 riwayat terbaru" : "Hubungkan ESP32 untuk melihat aktivitas aktual"}</p>
             </article>
 
             <article className="card control-card manual-card">

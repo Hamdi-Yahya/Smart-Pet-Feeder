@@ -33,4 +33,4 @@ The dashboard talks to the ESP32 over HTTP on the same Wi-Fi network. The firmwa
 3. Copy `.env.example` to `.env.local` and set `VITE_FEEDER_API_URL` to that IP, for example `http://192.168.1.42`.
 4. Start or restart the dashboard with `npm run dev -- --host 0.0.0.0` and open the Vite URL in a browser on the same network.
 
-The dashboard polls live device status every two seconds. The activity list contains the latest 20 feed events kept in ESP32 memory and clears when the ESP32 restarts. The weekly line chart remains an illustration because the firmware does not yet store weekly history.
+The dashboard polls live device status every two seconds. The activity chart uses event timestamps from the latest 20 feed events kept in ESP32 memory; use the chart controls to view today by hour or the last seven days. This history clears when the ESP32 restarts, so the chart shows the events currently available from the device rather than a persistent archive.
